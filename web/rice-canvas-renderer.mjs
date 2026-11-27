@@ -1,3 +1,4 @@
+import {overviewWorkspaceWindows,overviewWindowChrome} from './rice-overview-workspaces.mjs';
 import {paintRiceGnomeOverlayFrames} from './gnome-extension-host/rice-gnome-overlay-frames.mjs';
 import {shellThemeFont,shellLauncherWidth,shellLauncherStyled,paintShellThemePart} from './rice-theme-shell.mjs';
 import {desktopThemeFont,themeColor} from './rice-theme-customization.mjs';
@@ -1063,7 +1064,9 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
 
     _renderOverview(root) {
         const context = this.context;
-        const colors=overviewTheme(this.nativeCanvasWindow.snapshot?.chrome);
+        const chrome=this.nativeCanvasWindow.snapshot?.chrome;
+        const style=chrome?.shellAppearance?.overview||{};
+        const colors=overviewTheme(chrome);
         if (this.overviewItems === null) {
             this.overviewItems = this._collectOverviewItems(root);
         }
@@ -1072,16 +1075,19 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
             ? Math.max(0, topPanel.y + topPanel.height)
             : 0;
         const searchArea = this.overviewInteraction?.searchArea(root) || {x:0, y:0, width:root.width};
-        const searchY = Math.max(searchArea.y + 22, topPanelBottom + 14);
-        const searchWidth = Math.min(620, searchArea.width - 48);
+        const searchY = Math.max(searchArea.y + 22, topPanelBottom + (style.searchTopGap??14));
+        const searchWidth = Math.min(style.searchWidth??620, searchArea.width - 48);
         const searchX = searchArea.x + (searchArea.width - searchWidth) / 2;
         this.overviewSearchRect = this.overviewSearchVisible ? {
             x: searchX,
             y: searchY,
             width: searchWidth,
-            height: 46,
+            height: style.searchHeight??46,
         } : null;
-        const contentTop = this.overviewSearchVisible ? searchY + 64 : searchY;
+        const contentTop = this.overviewSearchVisible ? searchY + (style.searchHeight??46) + (style.previewTopGap??18) : searchY;
+        const applications=this.overviewApplications?.update(root);
+        const workspaceFrames=applications?[]:this.overviewWorkspaceStrip?.layoutFrames(root)||[];
+        const activeWorkspaceFrame=workspaceFrames.find(frame=>frame.workspace===this.nativeCanvasWindow.workspaceState?.active);
         if (this.overviewCarousel.enabled) {
             this.overviewLayout = this.overviewCarousel.layout(this.overviewItems, root, contentTop - searchArea.y, searchY - searchArea.y);
             this.overviewCloseRects.clear();
@@ -1099,6 +1105,22 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
             root.height,
             contentTop,
         );
+        if(activeWorkspaceFrame&&!this.overviewInteraction){
+            this.overviewLayout=overviewWorkspaceWindows(this.overviewItems,activeWorkspaceFrame,riceOverviewLayout);
+        }else if(style.previewLayout==='spread'&&!this.overviewInteraction){
+            // Keep native preview pixels and input geometry together. Empty cell
+            // space is not a window target, and labels stay beside their window.
+            if(this.overviewLayout.length===1){
+                const entry=this.overviewLayout[0],source=entry.item.source;
+                const areaBottom=Math.max(contentTop+1,root.height-(style.previewBottomInset??120));
+                const scale=Math.min(root.width*2/3/source.width,Math.min(root.height*2/3,areaBottom-contentTop)/source.height,1);
+                const width=source.width*scale,height=source.height*scale;
+                const top=Math.max(contentTop,(contentTop+areaBottom-height)/2);
+                this.overviewLayout=[{...entry,preview:{x:(root.width-width)/2,y:top,width,height}}];
+            }
+            this.overviewLayout=this.overviewLayout.map(entry=>({...entry,hit:{...entry.preview},labelY:entry.preview.y+entry.preview.height+22}));
+        }
+        if(applications)this.overviewLayout=[];
         this.overviewCloseRects.clear();
         const selectedStillExists = this.overviewLayout.some(({ item }) =>
             this.overviewHover === `${item.kind}:${item.id}`
@@ -1112,7 +1134,7 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
             );
             // Empty space is a valid pointer selection. Only keyboard navigation
             // and opening/searching the overview should choose a default window.
-            const selected = this.overviewPointerActive
+            const selected = this.overviewPointerActive || style.previewChrome==='hover'
                 ? null
                 : activeX11 || activeNative || this.overviewLayout[0];
             this.overviewHover = selected
@@ -1121,32 +1143,41 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
         }
         const progress = overviewEase(this.overviewProgress);
         context.save();
-        context.fillStyle = colors.background(.72 * progress);
+        context.fillStyle = colors.background((style.backgroundOpacity??72)/100 * progress);
         context.fillRect(0, 0, root.width, root.height);
         context.restore();
+
+        if(!applications)this.overviewWorkspaceStrip?.paintFrames(context,root,progress,riceOverviewLayout);
 
         if (this.overviewSearchVisible) {
             context.save();
             context.globalAlpha = progress;
-            this._roundedRect(context, this.overviewSearchRect, colors.radius);
-            context.fillStyle = colors.surface;
+            this._roundedRect(context, this.overviewSearchRect, style.searchRadius??colors.radius);
+            context.fillStyle = chrome?.surfaceSkins?.overviewSearch ? colors.search : colors.surface;
             context.fill();
             context.strokeStyle = this.overviewSearchQuery ? colors.accent : colors.line;
-            context.stroke();
-            context.fillStyle = this.overviewSearchQuery ? colors.ink : colors.muted;
+            if(this.overviewSearchQuery||!chrome?.surfaceSkins?.overviewSearch)context.stroke();
+            context.fillStyle = this.overviewSearchQuery ? colors.ink : chrome?.surfaceSkins?.overviewSearch ? colors.searchInk : colors.muted;
             context.font = '500 16px "RiceWM Sans", "RiceWM CJK", system-ui, sans-serif';
+            if(Object.keys(style).length)context.font=shellThemeFont(style,chrome.typography);
             context.textAlign = "left";
             context.textBaseline = "middle";
+            const searchHeight=style.searchHeight??46,searchInset=style.searchIcon?40:22;
+            if(style.searchIcon)this.nativeCanvasWindow.iconRenderer.renderNamed({icon:style.searchIcon,rect:{x:searchX+12,y:searchY+(searchHeight-16)/2,width:16,height:16},color:themeColor(chrome?.surfaceSkins?.overviewSearch?.normal?.foreground,[255,255,255,173])});
             context.fillText(
-                this.overviewSearchQuery || "Type to search apps, files, folders, and open windows",
-                searchX + 22,
-                searchY + 23,
-                searchWidth - 44,
+                this.overviewSearchQuery || style.searchHint || "Type to search apps, files, folders, and open windows",
+                searchX + searchInset,
+                searchY + searchHeight/2,
+                searchWidth - searchInset - 22,
             );
             context.restore();
         }
 
+        if(applications){this.overviewApplications.paint(context,root);return;}
+        this.overviewWorkspaceStrip?.paint(context,root,progress);
+
         if (this.overviewLayout.length === 0) {
+            if(activeWorkspaceFrame)return;
             if (this.overviewInteraction) {
                 this.overviewInteraction.paint(context, root, progress);
                 return;
@@ -1168,8 +1199,8 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
             context.save();
             if(entry.clip){context.beginPath();context.rect(entry.clip.x,entry.clip.y,entry.clip.width,entry.clip.height);context.clip();}
             const source = item.source;
-            const hovered = this.overviewHover === `${item.kind}:${item.id}`;
-            const hoverScale = hovered ? 1 + 0.035 * progress : 1;
+            const hovered = this.overviewHover === `${item.kind}:${item.id}` || entry.workspaceChrome && this.overviewCloseHover === `${item.kind}:${item.id}`;
+            const hoverScale = hovered && entry.workspaceChrome ? 1+10*progress/Math.max(preview.width,preview.height) : hovered && style.previewLayout!=='spread' ? 1 + 0.035 * progress : 1;
             const targetWidth = preview.width * hoverScale;
             const targetHeight = preview.height * hoverScale;
             const targetX = preview.x - (targetWidth - preview.width) / 2;
@@ -1215,9 +1246,9 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
             }
             context.restore();
 
-            if (item.kind === "native" || item.kind === "x11") {
+            if ((item.kind === "native" || item.kind === "x11") && (style.previewChrome!=='hover'||hovered||this.overviewCloseHover===`${item.kind}:${item.id}`)) {
                 const size = Math.max(18, Math.min(24, rect.width * 0.12));
-                const close = {
+                const close = entry.workspaceChrome ? overviewWindowChrome(rect).close : {
                     x: rect.x + rect.width - size - 6,
                     y: rect.y + 6,
                     width: size,
@@ -1236,7 +1267,7 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
                     0,
                     Math.PI * 2,
                 );
-                context.fillStyle = closeHovered
+                context.fillStyle = entry.workspaceChrome ? (closeHovered ? "#535357" : "#3f3f44") : closeHovered
                     ? colors.accent
                     : hovered
                         ? colors.background(.72)
@@ -1246,7 +1277,7 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
                     ? colors.onAccent
                     : colors.ink;
                 context.lineWidth = 1.5;
-                const inset = close.width * 0.32;
+                const inset = entry.workspaceChrome ? 15 : close.width * 0.32;
                 context.beginPath();
                 context.moveTo(close.x + inset, close.y + inset);
                 context.lineTo(
@@ -1264,12 +1295,24 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
             context.strokeStyle = hovered ? colors.accent : colors.line;
             context.lineWidth = hovered ? 3 : 1;
             this._roundedRect(context, rect, colors.radius);
-            context.stroke();
+            if(!entry.workspaceChrome&&(style.previewChrome!=='hover'||hovered))context.stroke();
             context.fillStyle = colors.ink;
             context.font = '600 14px "RiceWM Sans", "RiceWM CJK", system-ui, sans-serif';
             context.textAlign = "center";
             context.textBaseline = "middle";
-            context.fillText(
+            if(style.fontFamily)context.font=shellThemeFont(style,chrome.typography);
+            if(entry.workspaceChrome){
+                const native=item.kind==='native'?this.nativeCanvasWindow.snapshots.find(w=>Number(w.taskbarId)===item.id):null;
+                const icon=native?.iconName||nativeEntrypointIconName(native?.entrypoint)||item.iconName;
+                const geometry=overviewWindowChrome(rect);
+                if(icon)this.nativeCanvasWindow.iconRenderer.renderNamed({icon,rect:geometry.badge,
+                    applicationId:native?.riceAppId||native?.applicationId||item.applicationId,colorArtwork:true,color:[255,255,255,255]});
+                if(hovered){
+                    const width=Math.min(rect.width,context.measureText(item.title).width+24);
+                    context.fillStyle='#000000';context.beginPath();context.roundRect(rect.x+(rect.width-width)/2,geometry.labelY-16,width,32,16);context.fill();
+                    context.fillStyle=colors.ink;context.fillText(item.title,rect.x+rect.width/2,geometry.labelY,Math.max(1,width-24));
+                }
+            }else if(style.previewChrome!=='hover'||hovered||this.overviewCloseHover===`${item.kind}:${item.id}`)context.fillText(
                 item.title,
                 entry.direct ? preview.x + preview.width / 2 : entry.hit.x + entry.hit.width / 2,
                 entry.labelY,
@@ -2172,6 +2215,7 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
                 }
                 continue;
             }
+            if(window.id===RICEWM_TASKBAR_ID&&parent.parent===parent.id&&this.overviewDash?.paint(context,parent))continue;
             context.save();
             const tileClip=this.nativeCanvasWindow.snapshot?.shell?.scrollingClips?.find(c=>c.id===window.id);
             if(tileClip){context.beginPath();context.rect(tileClip.x,tileClip.y,tileClip.width,tileClip.height);context.clip();}
@@ -2830,6 +2874,24 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
     _renderWindowSurface(window, shell) {
         const context = this.context;
         const surface = window.scaledUploadSurface || window.surface;
+        if (window.id === RICEWM_MENU_ID) {
+            const chrome = this.nativeCanvasWindow.snapshot?.chrome;
+            this.themeSkins ||= new RiceThemeSkinRenderer(() => {this.damaged = true; this.schedule();});
+            const skin = this.themeSkins.style(chrome, 'menu', 'normal');
+            const panes = (this.shellTexts.get(window.id) || []).filter(row => row.text === '__menu_layer');
+            if (panes.length && Object.keys(skin).length) {
+                // The native drawable includes square backing pixels and unused
+                // cascade space. Clip its presentation to each themed pane.
+                context.save();
+                context.beginPath();
+                for (const pane of panes) context.roundRect(pane.x, pane.y, pane.width, pane.height,
+                    skin.cornerRadii ?? skin.radius ?? chrome?.radius ?? 4);
+                context.clip();
+                context.drawImage(surface, 0, 0);
+                context.restore();
+                return;
+            }
+        }
         if (window.id === RICEWM_TASKBAR_ID && shell?.dockTranslucent && !shell.highContrast) {
             context.drawImage(surface, 0, 0);
             return;
@@ -2957,8 +3019,25 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
         }
     }
 
-    _renderShellText(window) {
-        const overlays = this.shellTexts.get(window.id) || [];
+    _renderNativeMenuRowInk(window, row) {
+        const pixels = window.menuPixels;
+        if (!pixels) return;
+        // Native scroll triangles occupy the central seven pixels. Keep a
+        // one-pixel background sample around them; never read host canvas data.
+        const left = Math.floor(row.x + row.width / 2) - 4;
+        const top = Math.floor(row.y + row.height / 2) - 4;
+        if (left < 0 || top < 0 || left + 9 > pixels.width || top + 9 > pixels.height) return;
+        const base = (top * pixels.width + left) * 4;
+        const data = pixels.data;
+        for (let y = top; y < top + 9; y++) for (let x = left; x < left + 9; x++) {
+            const i = (y * pixels.width + x) * 4;
+            if (!data[i + 3] || (data[i] === data[base] && data[i + 1] === data[base + 1] && data[i + 2] === data[base + 2])) continue;
+            this.context.fillStyle = `rgba(${data[i]},${data[i + 1]},${data[i + 2]},${data[i + 3] / 255})`;
+            this.context.fillRect(x, y, 1, 1);
+        }
+    }
+
+    _renderShellText(window, overlays = this.shellTexts.get(window.id) || []) {
         if (overlays.length === 0) return;
         const context = this.context;
         const transparentTopbar = window.id === RICEWM_GNOME_PANEL_ID && this.topbarController?.transparentSurface;
@@ -2990,6 +3069,12 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
                 typeof skin.border === 'object' ? skin.border.width || 0 : 0,
                 ...edges.map(edge => (edge.inset || 0) + (edge.width || 0)),
             ));
+            if (Object.keys(skin).length) {
+                context.beginPath();
+                context.roundRect(pane.x, pane.y, pane.width, pane.height,
+                    skin.cornerRadii ?? skin.radius ?? chrome?.radius ?? 4);
+                context.clip();
+            }
             if (inset <= 0) return;
             // Menu panes share a drawable. Row faces must stay inside their
             // own pane's relief, including where adjacent cascades meet.
@@ -3011,7 +3096,22 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
                 }
                 continue;
             }
-            if(overlay.text?.startsWith('__menu_row:')){nativeMenuRow={...overlay,state:overlay.text.split(':')[1]};context.save();excludeLaterMenus();clipMenuRows(shellChrome);nativeMenuRow.skinned=this.themeSkins.paint(context,overlay,shellChrome,'menuItem',nativeMenuRow.state);context.restore();continue;}
+            if (overlay.text?.startsWith('__menu_row:')) {
+                nativeMenuRow = {...overlay, state: overlay.text.split(':')[1]};
+                context.save();
+                excludeLaterMenus();
+                clipMenuRows(shellChrome);
+                nativeMenuRow.skinned = this.themeSkins.paint(context, overlay, shellChrome, 'menuItem', nativeMenuRow.state);
+                const next = overlays[overlayIndex + 1];
+                if (nativeMenuRow.skinned && (!next || next.text === '__menu_layer' ||
+                    (next.text?.startsWith('__menu_row:') && next.y > overlay.y))) {
+                    // Scroll rows have only native raster ink, with no text/icon
+                    // overlay. Preserve that exact ink after the skin paints.
+                    this._renderNativeMenuRowInk(window, overlay);
+                }
+                context.restore();
+                continue;
+            }
             if (overlay.text?.startsWith('__menu_cascade:')) {
                 // Unstyled rows retain their native triangle. Repaint the same
                 // submenu icon used by application menus after a row skin.
@@ -3089,12 +3189,17 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
                 if (icon) {
                     const rect={x:overlay.x,y:overlay.y,width:overlay.width,height:overlay.height};
                     context.save();
-                    if(kind==='native' && this.dockStyle !== 'Icons-only taskbar'){this.themeSkins ||= new RiceThemeSkinRenderer(()=>{this.damaged=true;this.schedule();});this.themeSkins.paint(context,{x:rect.x+rect.width/2-8,y:rect.y+rect.height+3,width:16,height:3},this.nativeCanvasWindow.snapshot?.chrome,'runningIndicator',native?.active?'selected':'normal');}
+                    if(shellChrome.shellAppearance?.dock?.overviewLayout===true){
+                        const running=kind==='native'||shortcut?.applicationId&&this.nativeCanvasWindow.snapshots.some(w=>
+                            w.role!=='desktop'&&(w.riceAppId===shortcut.applicationId||w.applicationId===shortcut.applicationId||
+                            w.applicationId?.startsWith('native:')&&shortcut.applicationId===`ricewm-${w.applicationId.slice(7)}.desktop`));
+                        if(running){context.fillStyle='#ffffff';context.beginPath();context.arc(rect.x+rect.width/2,rect.y+rect.height+4,2.5,0,Math.PI*2);context.fill();}
+                    }else if(kind==='native' && this.dockStyle !== 'Icons-only taskbar'){this.themeSkins ||= new RiceThemeSkinRenderer(()=>{this.damaged=true;this.schedule();});this.themeSkins.paint(context,{x:rect.x+rect.width/2-8,y:rect.y+rect.height+3,width:16,height:3},this.nativeCanvasWindow.snapshot?.chrome,'runningIndicator',native?.active?'selected':'normal');}
                     const renderer=this.nativeCanvasWindow.iconRenderer;
                     const draw=kind === "logo" || icon === "desktop" ? renderer.renderBuiltInNamed : renderer.renderNamed;
                     const ink=this.themeSkins?.style(this.nativeCanvasWindow.snapshot?.chrome,'dock','normal').foreground;
                     const applicationId=shortcut?.applicationId||native?.riceAppId||native?.applicationId;
-                    (ink?renderer.renderNamedWithColor:draw).call(renderer,{icon,rect,...(applicationId?{applicationId}:{}),color:ink?themeColor(ink,[0,0,0,255]):kind==='logo' && this.nativeCanvasWindow.snapshot?.shell?.surface?.frame==='bracket' ? [255,255,255,255] : [0,0,0,255]});
+                    (ink?renderer.renderNamedWithColor:draw).call(renderer,{icon,rect,...(applicationId?{applicationId}:{}),colorArtwork:shellChrome.shellAppearance?.dock?.overviewLayout===true,color:ink?themeColor(ink,[0,0,0,255]):kind==='logo' && this.nativeCanvasWindow.snapshot?.shell?.surface?.frame==='bracket' ? [255,255,255,255] : [0,0,0,255]});
                     context.restore();
                 }
                 continue;
@@ -3934,7 +4039,7 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
         }
     }
 
-    _renderShellTextInto(context, window) {
+    _renderShellTextInto(context, window, overlays) {
         const previous = this.context;
         this.context = context;
         try {
@@ -3942,7 +4047,7 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
             this.themeSkins ||= new RiceThemeSkinRenderer(()=>{this.damaged=true;this.schedule();});
             const role=window.shellLayer&&![RICEWM_MENU_ID,RICEWM_NOTIFICATION_ID].includes(window.id)?'dock':null;
             if(role)this.themeSkins.paint(context,{x:0,y:0,width:window.width,height:window.height},themedChrome,role);
-            this._renderShellText(window);
+            this._renderShellText(window, overlays);
         } finally {
             this.context = previous;
         }
@@ -4273,6 +4378,7 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
     }
 
     _renderWorkspaceStorageIndicator(taskbar) {
+        if (this.nativeCanvasWindow.snapshot?.chrome?.shellAppearance?.dock?.storageIndicator === false) return;
         const state = this.workspaceStorageState;
         if (!state) return;
         const vertical = taskbar.height > taskbar.width;
@@ -4411,19 +4517,20 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
         }
         window.surface = surface;
         window.surfaceContext = context;
-        if (window.id === RICEWM_GNOME_PANEL_ID) {
+        if (window.id === RICEWM_GNOME_PANEL_ID || window.id === RICEWM_MENU_ID) {
+            const field = window.id === RICEWM_MENU_ID ? 'menuPixels' : 'topbarPixels';
             const data = new Uint8ClampedArray(window.width * window.height * 4);
             const color = [(window.backgroundPixel >>> 16) & 255,
                 (window.backgroundPixel >>> 8) & 255, window.backgroundPixel & 255, 255];
             for (let offset = 0; offset < data.length; offset += 4) data.set(color, offset);
-            const old = existing?.topbarPixels;
+            const old = existing?.[field];
             if (old) {
                 const width = Math.min(old.width, window.width);
                 for (let y = 0; y < Math.min(old.height, window.height); y++) {
                     data.set(old.data.subarray(y * old.width * 4, (y * old.width + width) * 4), y * window.width * 4);
                 }
             }
-            window.topbarPixels = {data, width: window.width, height: window.height};
+            window[field] = {data, width: window.width, height: window.height};
         }
     }
 
@@ -4458,10 +4565,11 @@ export class RiceCanvasRenderer extends RiceCanvasRendererBase {
         if (pixels.byteLength !== upload.width * upload.height * 4) {
             throw new RangeError("invalid RiceWM RGBA surface upload");
         }
-        if (window.id === RICEWM_GNOME_PANEL_ID && window.topbarPixels) {
-            // Retain partial clock/icon updates as well as complete theme paints.
+        const retainedInk = window.id === RICEWM_MENU_ID ? window.menuPixels : window.topbarPixels;
+        if (retainedInk) {
+            // Retain partial native ink updates as well as complete theme paints.
             for (let y = 0; y < upload.height; y++) {
-                window.topbarPixels.data.set(pixels.subarray(y * upload.width * 4,
+                retainedInk.data.set(pixels.subarray(y * upload.width * 4,
                     (y + 1) * upload.width * 4), ((upload.y + y) * window.width + upload.x) * 4);
             }
         }

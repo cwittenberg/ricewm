@@ -76,16 +76,17 @@ export function previewTopbarRows(rows, key, before, position, panel) {
     return layoutTopbarRows(items,panel);
 }
 
-export function layoutTopbarRows(rows,panel) {
+export function layoutTopbarRows(rows,panel,{edgeInset=8,visibleOnly=false}={}) {
     const items=rows.map(row=>({...row}));
-    let left=panel.x+8,right=panel.x+panel.width-8;
-    for(const item of items.filter(row=>row.position===0)) {item.x=left;left+=item.width+4;}
-    for(const item of items.filter(row=>row.position===2).reverse()) {
+    const participating=items.filter(row=>!visibleOnly||row.width>0);
+    let left=panel.x+edgeInset,right=panel.x+panel.width-edgeInset;
+    for(const item of participating.filter(row=>row.position===0)) {item.x=left;left+=item.width+4;}
+    for(const item of participating.filter(row=>row.position===2).reverse()) {
         if(right-item.width<left){item.width=0;continue;}
         right-=item.width;item.x=right;right-=4;
     }
-    const center=items.filter(row=>row.position===1);
-    const width=center.reduce((sum,row)=>sum+row.width+4,0);
+    const center=participating.filter(row=>row.position===1);
+    const width=center.reduce((sum,row)=>sum+row.width+4,0)-(visibleOnly&&center.length?4:0);
     let cursor=Math.max(left,Math.min(panel.x+(panel.width-width)/2,right-width));
     for(const item of center){if(cursor+item.width>right){item.width=0;continue;}item.x=Math.floor(cursor);cursor+=item.width+4;}
     return items;

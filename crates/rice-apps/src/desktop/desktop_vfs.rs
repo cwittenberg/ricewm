@@ -327,9 +327,18 @@ impl RiceDesktop {
         })])
     }
 
+    #[cfg(test)]
     pub(crate) fn handle_vfs_response(
         &mut self,
         response: &VfsResponse,
+    ) -> Result<Vec<Message>, DesktopActorError> {
+        self.handle_vfs_response_with_request(response, response.request)
+    }
+
+    pub(crate) fn handle_vfs_response_with_request(
+        &mut self,
+        response: &VfsResponse,
+        next_request: RequestId,
     ) -> Result<Vec<Message>, DesktopActorError> {
         if self.owns_link_chooser_request(response.request) {
             return self.handle_link_chooser_response(response);
@@ -412,7 +421,7 @@ impl RiceDesktop {
             .as_ref()
             .is_some_and(|pending| pending.request == response.request)
         {
-            return self.handle_directory_response(response);
+            return self.handle_directory_response(response, next_request);
         }
         Err(DesktopActorError::UnexpectedVfsResponse)
     }
@@ -654,6 +663,7 @@ impl RiceDesktop {
     fn handle_directory_response(
         &mut self,
         response: &VfsResponse,
+        next_request: RequestId,
     ) -> Result<Vec<Message>, DesktopActorError> {
         let mut pending = self
             .pending_directory
@@ -687,7 +697,11 @@ impl RiceDesktop {
                 // Desktop input. Decode only after the last coalesced read.
                 if self.pending_directory.is_none()
                     && self.pending_mutation.is_none()
-                    && let Some(thumbnail) = self.reset_thumbnail_batch(response.request)
+                    // The initial directory and wallpaper share their launch
+                    // request ID across provider kinds. The wallpaper may
+                    // still be pending, so thumbnails need the runtime's
+                    // freshly allocated ID when becoming media requests.
+                    && let Some(thumbnail) = self.reset_thumbnail_batch(next_request)
                 {
                     messages.push(thumbnail);
                 }
@@ -712,7 +726,7 @@ impl RiceDesktop {
                     messages.extend(self.start_pending_rename()?);
                 }
                 if self.pending_directory.is_none() {
-                    self.reset_thumbnail_batch(response.request);
+                    self.reset_thumbnail_batch(next_request);
                 }
                 Ok(messages)
             }

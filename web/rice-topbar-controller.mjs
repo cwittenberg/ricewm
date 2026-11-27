@@ -6,20 +6,27 @@ import {riceTopbarSymbolicIconName, RICE_ICON_CATALOG} from './rice-native-icon-
 import {riceGnomePanelCanvas,riceGnomePanelSymbolLayout} from './gnome-extension-host/rice-gnome-panel-frames.mjs';
 import {riceTopbarAppearance} from './rice-topbar-appearance.mjs';
 import {RiceThemeSkinRenderer} from './rice-theme-skin-renderer.mjs';
-import {themeColor,themeStateStyle} from './rice-theme-customization.mjs';
+import {desktopThemeFont,themeColor,themeStateStyle} from './rice-theme-customization.mjs';
+import {shellThemeFont} from './rice-theme-shell.mjs';
 const contains=(r,p)=>r.width>0 && p.x>=r.x && p.x<r.x+r.width && p.y>=r.y && p.y<r.y+r.height;
 const copy=value=>JSON.parse(JSON.stringify(value));
 const symbolicPanelKeys=new Set(['activities@ricewm.local','quick-notes@ricewm','clipboard-history@ricewm','quick-wallpapers@ricewm','herdr@ricewm','rice-paddy@ricewm.local']);
 const iconOnlyPanelKeys=new Set(['quick-notes@ricewm','clipboard-history@ricewm','quick-wallpapers@ricewm']);
 const panelOwner=(item,frame)=>frame?.uuid||item.key;
+const panelButtonRole=chrome=>chrome.surfaceSkins?.panelButton||chrome.controlColors?.panelButton?'panelButton':'button';
 const builtinTitles=()=>({"@clock":t("shell.topbar.calendar"),"@screenshot":t("shell.topbar.screenshot"),"@search":t("shell.topbar.search"),"@mail":t("shell.topbar.mail"),"@network":t("shell.topbar.network"),"@audio":t("shell.topbar.sound"),"@battery":t("shell.topbar.battery"),"@session":t("shell.topbar.session"),"@applications":"Rice Hub"});
 
 export function riceTopbarControlAppearance(chrome={},paper,state='hover'){
     const appearance=riceTopbarAppearance(chrome,paper);
-    const skin={...themeStateStyle(chrome.controlColors,'button',state),...themeStateStyle(chrome.surfaceSkins,'button',state)};
+    const role=panelButtonRole(chrome);
+    const skin={...themeStateStyle(chrome.controlColors,role,state),...themeStateStyle(chrome.surfaceSkins,role,state)};
+    const idle={...themeStateStyle(chrome.controlColors,role),...themeStateStyle(chrome.surfaceSkins,role)};
     const hoverBackground=themeColor(skin.background,appearance.hoverBackground);
+    const alpha=hoverBackground[3]/255,backing=paper||[36,36,36,255];
+    const composite=hoverBackground.map((channel,index)=>index===3?255:Math.round(channel*alpha+backing[index]*(1-alpha)));
     return {...appearance,hoverBackground,
-        hoverForeground:readableInk(themeColor(skin.foreground,appearance.hoverForeground),hoverBackground,3),
+        foreground:role==='panelButton'?themeColor(idle.foreground,appearance.foreground):appearance.foreground,
+        hoverForeground:readableInk(themeColor(skin.foreground,appearance.hoverForeground),composite,3),
         radius:skin.radius??appearance.radius};
 }
 
@@ -78,16 +85,50 @@ export class RiceTopbarController {
         const raw=this.renderer.nativeCanvasWindow.snapshot?.shell?.topBarLayout;
         if(raw && raw!==this.lastRaw){this.lastRaw=raw;this.value=parseTopbarLayout(raw)||copy(TOPBAR_DEFAULTS);}
         let relayout=false;
+        const chrome=this.renderer.nativeCanvasWindow.snapshot?.chrome||{};
+        const clockStyle=chrome.shellAppearance?.panel;
+        const workspaceState=this.renderer.nativeCanvasWindow.workspaceState;
+        const ids=workspaceState?.ids,active=workspaceState?.active;
+        this.workspaceIndicator=clockStyle?.activitiesStyle==='workspaces'&&Array.isArray(ids)&&ids.length>0&&ids.length<=128&&
+            new Set(ids).size===ids.length&&ids.every(id=>Number.isSafeInteger(id)&&id>=0&&id<128)&&ids.includes(active)
+            ?{ids:[...ids],active}:null;
+        const retainedClock=(this.renderer.shellTexts.get(0xe0000008)||[]).find(row=>/^\d{2}:\d{2}$/.test(row.text));
+        this.clockLabel=retainedClock?.text||'';
+        if(clockStyle?.clockFormat==='date-time' && this.clockLabel){
+            this.clockLabel=new Intl.DateTimeFormat(riceLocale(),{month:'short',day:'numeric'}).format(new Date())+'  '+this.clockLabel;
+        }
         let rows=topbarRows(this.renderer).map(item=>{
             const frame=this.renderer.nativeCanvasWindow.gnomePanelSurfaces?.get(item.key);
             const owner=panelOwner(item,frame),symbol=frame&&symbolicPanelKeys.has(owner)&&riceGnomePanelSymbolLayout(frame);
             const badge=this.panelBadges.get(owner)||'';
-            const width=frame&&(iconOnlyPanelKeys.has(owner)||owner==='herdr@ricewm')?32+(badge?badge.length*7+4:0):symbol?.width;
+            let width=frame&&(iconOnlyPanelKeys.has(owner)||owner==='herdr@ricewm')?32+(badge?badge.length*7+4:0):symbol?.width;
+            if(frame&&owner==='activities@ricewm.local'&&this.workspaceIndicator){
+                const {ids,active}=this.workspaceIndicator;
+                const index=ids.indexOf(active),start=Math.max(0,Math.min(ids.length-6,index-2));
+                this.workspaceIndicator.visible=ids.slice(start,start+6);
+                this.workspaceIndicator.activeWidth=8*(ids.length<=2?3.625:ids.length<=5?3.25:2.75);
+                width=24+this.workspaceIndicator.activeWidth+(this.workspaceIndicator.visible.length-1)*13;
+            }
+            if(item.key==='@clock' && clockStyle && this.clockLabel && item.width>0){
+                const context=this.renderer.context;
+                if(context?.measureText){
+                    context.save();context.font=shellThemeFont(clockStyle,chrome.typography);
+                    width=Math.min(240,Math.max(item.width,Math.ceil(context.measureText(this.clockLabel).width)+24));context.restore();
+                }
+            }
             if(width&&item.width>0&&width!==item.width)relayout=true;
             return {...item,...(width&&item.width>0?{width}:{}),title:builtinTitles()[item.key]||item.title};
         });
         const panel=this.renderer.windows.get(0xe0000008);
-        if(panel&&relayout)rows=layoutTopbarRows(rows,panel);
+        if(panel?.viewable&&clockStyle?.quickSettings===true&&
+            this.value.items.find(row=>row.key==='@quick-settings')?.visible!==false){
+            // Product settings remain useful without guest hardware providers.
+            // This is a settings action, never a fabricated status indicator.
+            rows.push({key:'@quick-settings',title:t('Settings'),icon:'settings',position:2,
+                x:0,y:panel.y,width:32,height:panel.height});relayout=true;
+        }
+        if(panel&&(relayout||clockStyle?.edgeInset!==undefined))rows=layoutTopbarRows(rows,panel,
+            clockStyle?.edgeInset!==undefined?{edgeInset:clockStyle.edgeInset,visibleOnly:true}:undefined);
         this.rows=applicationTopbarRows(this.renderer,rows);
         const hasActorPopup=this.renderer.nativeCanvasWindow.snapshots?.some(window=>window.actorPopup);
         if(this.layoutListeners.size||hasActorPopup){
@@ -148,10 +189,11 @@ export class RiceTopbarController {
     paintHover(context,item,chrome,background,radius){
         const state=this.controlState(item);
         if(state==='pressed')({hoverBackground:background,radius}=riceTopbarControlAppearance(chrome,undefined,state));
-        const rect={x:item.x,y:item.y+2,width:item.width,height:item.height-4};
+        const margin=chrome.shellAppearance?.panel?.buttonMarginY??2;
+        const rect={x:item.x,y:item.y+margin,width:item.width,height:Math.max(0,item.height-margin*2)};
         context.fillStyle=rgbaColor(background);context.beginPath();context.roundRect(rect.x,rect.y,rect.width,rect.height,radius);context.fill();
         this.skinRenderer ||= new RiceThemeSkinRenderer(()=>this.redraw());
-        this.skinRenderer.paint(context,rect,chrome,'button',state);
+        this.skinRenderer.paint(context,rect,chrome,panelButtonRole(chrome),state);
     }
     itemAt(point){return this.rows.find(item=>contains(item,point));}
     panelAt(point){return [...this.renderer.windows.values()].find(panel=>panel.viewable &&
@@ -174,12 +216,14 @@ export class RiceTopbarController {
             const pixel=panel.topbarBackdrop.getImageData(0,0,1,1).data;
             background=(pixel[0]<<16)|(pixel[1]<<8)|pixel[2];
         }
+        const overviewBackground=this.renderer.overviewActive&&chrome.shellAppearance?.panel?.overviewBackground;
+        if(overviewBackground)background=parseInt(overviewBackground.slice(1),16);
         const paper=[(background>>16)&255,(background>>8)&255,background&255,255];
         const {foreground:color}=riceTopbarControlAppearance(chrome,paper);
         const panelColor=color;
         const actorFrames=this.renderer.nativeCanvasWindow.gnomePanelSurfaces;
         const applicationBar=chrome.shellAppearance?.menuBar?.mode==='application';
-        if(applicationBar){
+        if(applicationBar||overviewBackground&&!foregroundOnly){
             context.save();
             if(this.transparentSurface&&panel.topbarBackdrop)context.drawImage(panel.topbarBackdrop.canvas,panel.x,panel.y);
             else{context.fillStyle='#'+background.toString(16).padStart(6,'0');context.fillRect(panel.x,panel.y,panel.width,panel.height);}
@@ -215,6 +259,17 @@ export class RiceTopbarController {
                 const hovered=symbolic&&this.hover?.key===item.key&&!this.drag&&!this.disabledReason(item);
                 context.save();context.beginPath();context.rect(item.x,item.y,item.width,item.height);context.clip();
                 if(hovered)this.paintHover(context,item,chrome,hoverBackground,radius);
+                if(owner==='activities@ricewm.local'&&this.workspaceIndicator){
+                    const {visible,active,activeWidth}=this.workspaceIndicator;
+                    let x=item.x+12;
+                    for(const id of visible){
+                        const selected=id===active,cell=selected?activeWidth:8,size=selected?8:6;
+                        context.fillStyle=rgbaColor(selected?(hovered?hoverForeground:color):[...color.slice(0,3),128]);
+                        context.beginPath();context.roundRect(x+(selected?0:1),item.y+(item.height-size)/2,selected?cell:size,size,size/2);context.fill();
+                        x+=cell+5;
+                    }
+                    context.restore();continue;
+                }
                 const name=owner==='herdr@ricewm'?'brain':symbolic&&owner!=='activities@ricewm.local'&&riceTopbarSymbolicIconName(item.icon);
                 if((iconOnlyPanelKeys.has(owner)||owner==='herdr@ricewm'||symbol?.width===32)&&name&&(icons.fontReady||['brain','grain'].includes(name))){
                     const badge=this.panelBadges.get(owner)||'';
@@ -250,7 +305,7 @@ export class RiceTopbarController {
                 }
                 if(hovered)this.paintHover(context,item,chrome,hoverBackground,radius);
                 const clock=(this.renderer.shellTexts.get(panel.id)||[]).find(row=>/^\d{2}:\d{2}$/.test(row.text));
-                if(clock){context.fillStyle=rgbaColor(hovered?hoverForeground:color);context.font='13px "Adwaita Sans", sans-serif';context.textAlign='center';context.textBaseline='middle';context.fillText(clock.text,item.x+item.width/2,item.y+item.height/2);}
+                if(clock){context.fillStyle=rgbaColor(hovered?hoverForeground:color);context.font=chrome.shellAppearance?.panel?shellThemeFont(chrome.shellAppearance.panel,chrome.typography):chrome.typography?.family==='adwaita'?desktopThemeFont({...chrome.typography,bodyWeight:700},'body',14):'13px "Adwaita Sans", sans-serif';context.textAlign='center';context.textBaseline='middle';context.fillText(this.clockLabel||clock.text,item.x+item.width/2,item.y+item.height/2,...(chrome.shellAppearance?.panel?[Math.max(1,item.width-16)]:[]));}
                 context.restore();continue;
             }
             if(item.key==='@mail'){if(hovered)this.paintHover(context,item,chrome,hoverBackground,radius);this.renderer._renderMailIndicator(panel,item,item.icon,{background:null,foreground:hovered?hoverForeground:color,hovered,radius,monochrome:true});continue;}
@@ -469,7 +524,7 @@ export class RiceTopbarController {
                 value.items=value.items.filter(r=>r.key!==moving.key);const at=value.items.findIndex(r=>r.key===drag.before);
                 value.items.splice(at<0?value.items.length:at,0,moving);void this.commit(value).catch(()=>{});
             }else if(!press.cancelled && this.itemAt(event)?.key===press.item.key){
-                if(press.item.key==='@clock')this.toggleMenu?this.toggleMenu('notifications'):this.renderer.toggleCalendar(true,press.item);
+                if(press.item.key==='@clock'&&this.renderer.nativeCanvasWindow.snapshot?.chrome?.shellAppearance?.calendar?.enabled!==true)this.toggleMenu?this.toggleMenu('notifications'):this.renderer.toggleCalendar(true,press.item);
                 else if(press.item.key==='@search')this.toggle?.();
                 else if(press.item.key==='@applications')this.toggleMenu?.();
                 else {

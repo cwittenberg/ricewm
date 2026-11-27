@@ -135,7 +135,7 @@ impl Actor {
                     .map_err(map_files_error)?;
                 Ok(messages)
             }
-            Self::RiceDesktop(a) => a.handle_vfs_response(e).map_err(map_desktop_error),
+            Self::RiceDesktop(a) => a.handle_vfs_response_with_request(e, _request).map_err(map_desktop_error),
             _ => Err(RuntimeError::UnexpectedMessage),
         }
     }

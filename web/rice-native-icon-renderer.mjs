@@ -1390,6 +1390,12 @@ export class RiceNativeIconRenderer {
         return false;
     }
     #renderCustomThemeIcon(name,command,seen=new Set()) {
+        // A theme may supply a symbolic companion for compact controls while
+        // retaining full-color artwork in file grids. Explicit color artwork
+        // keeps the primary image; themes without companions are unchanged.
+        const symbolic = name.replace(/-color$/, '') + '-symbolic';
+        if (this.customThemeIcons.has(symbolic) && (command.monochrome ||
+            !command.colorArtwork && Math.max(command.rect.width, command.rect.height) <= 32)) name = symbolic;
         // Cascade relief follows the native row's interaction state. Themes
         // opt in with a hover variant; other icon artwork keeps its usual path.
         if (command.hovered && (name === 'submenu-left' || name === 'submenu-right') &&

@@ -1,0 +1,28 @@
+{
+  "schema": "rice.gnome-font-assets/v1",
+  "version": "50.0",
+  "family": "Adwaita Sans",
+  "archiveUrl": "https://download.gnome.org/sources/adwaita-fonts/50/adwaita-fonts-50.0.tar.xz",
+  "archiveSha256": "4c927fbfeec1c503801ba510c2c94e0054c82c522cf7ba0d3be5d4d41fcf5c86",
+  "upstreamCommit": "bd828c71418f7ae3af76687d6ca2a809111770f2",
+  "gnomeBuildMetaCommit": "4a6b73680068becebfa88db80972168009e49aa8",
+  "gnomeBuildMetaPath": "elements/sdk/adwaita-fonts.bst",
+  "license": "OFL-1.1",
+  "files": {
+    "AdwaitaSans-Regular.ttf": {
+      "source": "adwaita-fonts-50.0/sans/AdwaitaSans-Regular.ttf",
+      "sha256": "8381c33b9a44f066f2b99dba3d416a2342891e28c956a35dfd8d16ee2987e6d4",
+      "bytes": 879796
+    },
+    "AdwaitaSans-Italic.ttf": {
+      "source": "adwaita-fonts-50.0/sans/AdwaitaSans-Italic.ttf",
+      "sha256": "a3dc55af75f746756596dca37f3ff7c0f0b015f2fd2e87f2cf0ef4a69d4f3015",
+      "bytes": 910352
+    },
+    "LICENSE": {
+      "source": "adwaita-fonts-50.0/LICENSE",
+      "sha256": "459687971d21c53923c1d1c9c062ec273a7ea03226b36195b79ec6af7d98dc81",
+      "bytes": 4554
+    }
+  }
+}

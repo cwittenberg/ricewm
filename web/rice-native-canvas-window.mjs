@@ -1,3 +1,4 @@
+import {ensureAdwaitaFont, usesAdwaitaFont} from './rice-adwaita-font.mjs';
 import {RiceSceneGpuPool} from './rice-scene-gpu-pool.mjs';
 import {RiceGameScenes} from './rice-game-scenes.mjs';
 import {nativeClientRect} from './rice-native-window-stack.mjs';
@@ -906,6 +907,11 @@ export class RiceNativeCanvasWindow {
     }
 
     apply(snapshot) {
+        const workspaceState=snapshot?.workspaceState;
+        if(workspaceState!=null&&(!Array.isArray(workspaceState.ids)||!workspaceState.ids.length||workspaceState.ids.length>128||
+            new Set(workspaceState.ids).size!==workspaceState.ids.length||workspaceState.ids.some(id=>!Number.isSafeInteger(id)||id<0||id>=128)||
+            !workspaceState.ids.includes(workspaceState.active)))throw new TypeError('Invalid native workspace state');
+        this.workspaceState=workspaceState?{ids:[...workspaceState.ids],active:workspaceState.active}:null;
         this.gameScenes.reconcile(snapshot);
         this.accessibility.update(snapshot);
         this.commandRenderer.terminalTheme = snapshot?.shell?.terminalTheme || null;
@@ -1590,7 +1596,18 @@ export class RiceNativeCanvasWindow {
                             : command
                     )
                     : native.popupCommands;
-                this.#renderSurfaceCommands(native, popupCommands, native.chrome || derivedChrome(native), popup);
+                if(native.filesViewPopover&&progress>=1){
+                    const anchor=native.headerbarCommands?.find(c=>c.type==='icon'&&c.icon===74);
+                    const pane=popupSurfaceRects(popupCommands,popup)[0];
+                    if(anchor&&pane){
+                        const x=anchor.rect.x+anchor.rect.width/2,y=pane.y;
+                        // Popup decoration follows the retained header anchor;
+                        // the native menu continues to own layout and input.
+                        this.context.beginPath();this.context.moveTo(x-12,y+1);this.context.lineTo(x,y-12);this.context.lineTo(x+12,y+1);this.context.closePath();
+                        this.context.fillStyle=native.popupChrome?.surfaceSkins?.menu?.normal?.background||'#36363a';this.context.fill();
+                    }
+                }
+                this.#renderSurfaceCommands(native, popupCommands, native.popupChrome || native.chrome || derivedChrome(native), popup);
                 if (matrixPopup) {
                     const capture=matrixPopup.source.getContext('2d');
                     capture.clearRect(0,0,popup.width+4,popup.height+4);
@@ -1999,7 +2016,10 @@ export class RiceNativeCanvasWindow {
             context.restore();
             return;
         }
-        const chrome = native.chrome || derivedChrome(native);
+        const baseChrome = native.chrome || derivedChrome(native);
+        const maximizedRadius = baseChrome.windowDecorations?.maximizedCornerRadius;
+        const chrome = native.maximized && maximizedRadius !== undefined
+            ? {...baseChrome, radius:maximizedRadius} : baseChrome;
         // The fixed browser client owns every skinned pixel, including region.txt
         // transparency. Native body fills, shadows and chrome would show through.
         if(native.editorRegions?.length && frame.titleHeight===0 && !native.dialog)return;
@@ -2072,6 +2092,10 @@ export class RiceNativeCanvasWindow {
             chrome.windowDecorations,
         );
         const glassTitlebar = chrome.glassTitlebar === true && structuralSource;
+        if (usesAdwaitaFont(chrome.typography) && !this.adwaitaFontRequested) {
+            this.adwaitaFontRequested = true;
+            ensureAdwaitaFont()?.then(() => this.onDamage()).catch(() => {});
+        }
         if ((chrome.redmond98||['classic','tahoma'].includes(chrome.typography?.titleFamily)||['classic','tahoma'].includes(chrome.typography?.family)) && !this.classicFontsRequested) {
             this.classicFontsRequested = true;
             ensureClassicUiFonts()?.then(() => this.onDamage()).catch(() => {});
@@ -2353,7 +2377,7 @@ export class RiceNativeCanvasWindow {
                 context.font='10px "RiceWM Mono", "RiceWM CJK", monospace, "RiceWM Signal"';context.fillText(caption,suffixX,titleCenterY);
             }
             context.restore();
-        } else {
+        } else if (!native.headerbarHeight) {
             const matrix = native.shell?.surface?.frame === 'matrix';
             if (matrix) {
                 context.save();context.beginPath();context.rect(titlebar.titleX,0,titlebar.titleWidth,frame.titleHeight);context.clip();
@@ -2392,6 +2416,10 @@ export class RiceNativeCanvasWindow {
         this.#renderContentCommands(native, chrome);
         context.restore();
         context.restore();
+        if(native.headerbarHeight&&native.headerbarCommands?.length){
+            context.save();context.beginPath();context.rect(nativeClientRect(frame).x,0,nativeClientRect(frame).width,native.headerbarHeight);context.clip();context.translate(nativeClientRect(frame).x,0);
+            this.commandRenderer.render(native.headerbarCommands,chrome);context.restore();
+        }
         this.#renderDecorationAtlas(chrome, frame, titlebar, "frame");
         // Corner artwork belongs behind interactive chrome. In particular,
         // Neon Grid's upper-right corner shares space with a right-side

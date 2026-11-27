@@ -614,8 +614,12 @@ export function nativeTitleControlLayout(
     );
     const redmond98 = !decorations.tiled && profile === "redmond-98";
     const custom = !decorations.tiled && (decorations.captionWidth !== undefined || decorations.captionHeight !== undefined || decorations.buttonStyle === "Borderless");
-    const buttonWidth = custom ? metrics.width : redmond98 ? 16 : buttonSize;
-    const buttonHeight = custom ? metrics.height : redmond98 ? 14 : buttonSize;
+    // The visible caption face may be smaller than its pointer target (e.g.
+    // Adwaita's 24px circle inside a 34px button). Omission preserves every
+    // existing theme's geometry; the retained hit cell is never reduced.
+    const faceInset = custom ? decorations.captionInset ?? 0 : 0;
+    const buttonWidth = custom ? Math.max(1, metrics.width - faceInset * 2) : redmond98 ? 16 : buttonSize;
+    const buttonHeight = custom ? Math.max(1, metrics.height - faceInset * 2) : redmond98 ? 14 : buttonSize;
     const glyphSize = Math.min(
         TITLE_CONTROL_GLYPH_SIZE,
         Math.max(1, buttonHeight - 4),

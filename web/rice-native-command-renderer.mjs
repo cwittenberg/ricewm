@@ -1,3 +1,4 @@
+import {ensureAdwaitaFont, usesAdwaitaFont, adwaitaControlFont} from './rice-adwaita-font.mjs';
 import {RiceThemeSkinRenderer} from './rice-theme-skin-renderer.mjs';
 import {paintGridDecorations} from './rice-grid-decoration-paint.mjs';
 import {desktopThemeFont,themeColor} from './rice-theme-customization.mjs';
@@ -301,6 +302,10 @@ export class RiceNativeCommandRenderer {
     }
 
     render(commands, chrome) {
+        if (usesAdwaitaFont(chrome?.typography) && !this.adwaitaFontRequested) {
+            this.adwaitaFontRequested = true;
+            ensureAdwaitaFont()?.then(() => this.onDamage()).catch(() => {});
+        }
         if ((chrome?.redmond98||chrome?.typography?.family==='classic'||chrome?.typography?.titleFamily==='classic') && !this.classicFontsRequested) {
             this.classicFontsRequested = true;
             ensureClassicUiFonts()?.then(() => this.onDamage()).catch(() => {});
@@ -700,8 +705,9 @@ export class RiceNativeCommandRenderer {
     #renderText(command, chrome) {
         const { context } = this;
         const { rect } = command;
+        const controlFont=adwaitaControlFont(command);
         if(command.font) {
-            const pending=ensureDocumentTextFonts(command,context.canvas?.ownerDocument);
+            const pending=controlFont?ensureAdwaitaFont():ensureDocumentTextFonts(command,context.canvas?.ownerDocument);
             if(pending&&!this.documentFontWork.has(pending)) {
                 this.documentFontWork.add(pending);
                 pending.then(()=>this.onDamage()).catch(()=>{});
@@ -722,7 +728,7 @@ export class RiceNativeCommandRenderer {
         context.fillStyle = command.gradient && context.createLinearGradient
             ? this.#brandGradient(command.rect)
             : rgbaColor(command.color);
-        context.font = command.font
+        context.font = controlFont || (command.font
             ? documentCanvasFont(command)
             : `${command.brand || command.role === "emphasized" ? 700 : 400} ${Math.max(8, Number(command.sizePx) || 12)}px ` +
             (command.brand
@@ -730,7 +736,7 @@ export class RiceNativeCommandRenderer {
                 : emojiOnlyFont
                     ? '"RiceWM Sans", "RiceWM Emoji", "Noto Color Emoji", "Apple Color Emoji", "RiceWM CJK", sans-serif'
                     : chrome?.redmond98 ? classicUiFont
-                    : '"RiceWM Sans", "RiceWM CJK", sans-serif');
+                    : '"RiceWM Sans", "RiceWM CJK", sans-serif'));
         if(!command.font&&!command.brand&&chrome?.typography&&Object.keys(chrome.typography).length)context.font=desktopThemeFont(command.role === 'emphasized' ? {...chrome.typography,bodyWeight:Math.max(700,Number(chrome.typography.bodyWeight)||400)} : chrome.typography,'body',Math.max(8,Number(command.sizePx)||12));
         if(command.font) context.textRendering='geometricPrecision';
         if (command.brand && command.gradient && command.text === "RiceWM") {

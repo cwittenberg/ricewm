@@ -290,6 +290,7 @@ export class RiceCanvasRendererBase {
                     surface: existing?.surface || null,
                     surfaceContext: existing?.surfaceContext || null,
                     topbarPixels: existing?.topbarPixels || null,
+                    menuPixels: existing?.menuPixels || null,
                     scaledUploadSurface: existing?.scaledUploadSurface || null,
                     scaledUploadContext: existing?.scaledUploadContext || null,
                     opaqueGpuFrame: existing?.opaqueGpuFrame === true,
@@ -1371,7 +1372,7 @@ export class RiceCanvasRendererBase {
         this.overviewStartedProgress = this.overviewProgress;
         this.overviewStartedAt = this.now();
         this.overviewTarget = next;
-        if (!next) this.overviewInteraction?.cancel();
+        if (!next) {this.overviewInteraction?.cancel();if(this.overviewApplications?.active)this.overviewApplications.hide();}
         if (next || !this.overviewCarousel.activation) this.overviewCarousel.reset();
         if (!next && this.overviewCarousel.enabled && this.overviewCarousel.reduced) this.overviewProgress=0;
         if (next > 0) {
@@ -1422,6 +1423,7 @@ export class RiceCanvasRendererBase {
     }
 
     selectFirstOverviewResult() {
+        if(this.overviewApplications?.active){this.overviewApplications.key(36);return null;}
         if (this.overviewCarousel.activation) return null;
         const selected = this.overviewLayout.find(({ item }) =>
             this.overviewHover === `${item.kind}:${item.id}`
@@ -1441,6 +1443,7 @@ export class RiceCanvasRendererBase {
     }
 
     moveOverviewSelection(direction, layout = this.overviewLayout) {
+        if(this.overviewApplications?.active){const key={left:113,right:114,up:111,down:116}[direction];if(key)this.overviewApplications.key(key);return null;}
         if (this.overviewCarousel?.enabled) return this.overviewCarousel.move(direction);
         if (!this.overviewActive || layout.length === 0) return null;
         const axis = {

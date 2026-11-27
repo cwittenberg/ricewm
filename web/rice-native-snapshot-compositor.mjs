@@ -1,3 +1,5 @@
+import {renderFilesViewPopup,filesViewPopupChrome} from './rice-native-files-view.mjs';
+import {nativeHeaderbarHeight,nativeHeaderbarCommands,nativeFilesSurfaceCommand,nativeSettingsCommands} from './rice-native-headerbar.mjs';
 import {translateMenuCommands,removeApplicationMenuBand} from './rice-application-menu.mjs';
 import {applyNativeTitlebarVisibility} from './rice-native-window-stack.mjs';
 import {nativeClientRect} from './rice-native-window-stack.mjs';
@@ -47,6 +49,7 @@ export function composeNativeWindowStack({
     foregroundActive = true,
     includeHidden = false,
     allocateTaskbarId = null,
+    headerbarHeight = () => 0,
     activeWindow = windows.findLast(window => !window.minimized) || null,
 }) {
     const snapshotWindows = includeHidden
@@ -57,12 +60,14 @@ export function composeNativeWindowStack({
     const snapshots = snapshotWindows.map(window => {
         applyNativeTitlebarVisibility(window);
         const { frame } = window;
-        if (dialogWorkArea) bridge.setDialogWorkArea?.(window.app, window.window || WINDOW_ID, dialogWorkArea(window));
+        const headerHeight=nativeHeaderbarHeight(window,headerbarHeight(window));
+        window.headerbarHeight=headerHeight;
+        if (dialogWorkArea) {const area=dialogWorkArea(window);bridge.setDialogWorkArea?.(window.app, window.window || WINDOW_ID, headerHeight?{...area,y:area.y+headerHeight}:area);}
         let snapshot = bridge.render(
             window.app,
             window.window || WINDOW_ID,
             nativeClientRect(frame).width,
-            frame.contentHeight + (window.menuPresentationHeight || 0),
+            frame.contentHeight + (window.menuPresentationHeight || 0) + headerHeight,
         );
         let editorPopupTranslation=null;
         window.browserEditorPopupSize=null;
@@ -81,11 +86,14 @@ export function composeNativeWindowStack({
                 snapshot={...normal,popup:{...expanded.popup,commandStart:base.length},commands:[...base,...menuCommands]};
             }
         }else if(!snapshot.popup)window.browserEditorMenuAnchor=null;
+        window.filesViewPopupSize=null;
+        const filesView=headerHeight&&renderFilesViewPopup(bridge,window,snapshot,theme?.bundle?.shellAppearance?.headerbar?.filesViewWidth,dialogWorkArea?.(window));
+        if(filesView){snapshot=filesView.snapshot;window.filesViewPopupSize=filesView.size;editorPopupTranslation=filesView.translation;}
         const globalMenus = theme?.bundle?.shellAppearance?.menuBar?.mode === 'application' && shellSettings.gnomePanelVisible && !window.fullscreen && window.role !== 'desktop';
         let applicationMenu = globalMenus ? snapshot.applicationMenu : null;
         let menuHeight = applicationMenu?.height || 0;
         if (menuHeight !== (window.menuPresentationHeight || 0)) {
-            snapshot = bridge.render(window.app, WINDOW_ID, nativeClientRect(frame).width, frame.contentHeight + menuHeight);
+            snapshot = bridge.render(window.app, WINDOW_ID, nativeClientRect(frame).width, frame.contentHeight + menuHeight + headerHeight);
             applicationMenu = globalMenus ? snapshot.applicationMenu : null;
             menuHeight = applicationMenu?.height || 0;
         }
@@ -93,7 +101,7 @@ export function composeNativeWindowStack({
         window.menuPresentationTop = applicationMenu?.y || 0;
         window.applicationMenu = applicationMenu;
         let popup = snapshot.popup;
-        let popupTranslation = {x:0, y:!popup || popup.rect.y >= window.menuPresentationTop ? -menuHeight : 0};
+        let popupTranslation = {x:0, y:(!popup || popup.rect.y >= window.menuPresentationTop ? -menuHeight : 0)-headerHeight};
         if(editorPopupTranslation)popupTranslation=editorPopupTranslation;
         if (popup && window.applicationMenuAnchor && globalMenus && window === activeWindow && foregroundActive) {
             const anchor = window.applicationMenuAnchor;
@@ -127,7 +135,7 @@ export function composeNativeWindowStack({
             ? bridge.applicationMenus?.windows.get(`${window.app}:${WINDOW_ID}`)?.get('38') : null;
         const paperRichDark = paperDarkItem?.kind === 14 && Boolean(paperDarkItem.state & (1 << 5));
         const adaptCommand = input => {
-            let command = input;
+            let command = headerHeight&&window.entrypoint==='rice-files'?nativeFilesSurfaceCommand(input,theme):input;
             if (paperRichDark && command.type === 'text' && command.role === 'editor' &&
                 /^editor:rich(?:~|:)/u.test(command.text)) {
                 const end = command.text.indexOf(':', 'editor:'.length);
@@ -151,8 +159,11 @@ export function composeNativeWindowStack({
                 })
                 : command;
         };
-        const commands = removeApplicationMenuBand(baseCommands, window.menuPresentationTop, menuHeight).map(adaptCommand);
-        const chrome = theme ? nativeChromeTheme(theme) : null;
+        let presented=removeApplicationMenuBand(baseCommands, window.menuPresentationTop, menuHeight).map(adaptCommand);
+        const baseChrome = theme ? nativeChromeTheme(theme) : null;
+        if(headerHeight&&window.entrypoint==='rice-settings')presented=nativeSettingsCommands(presented,baseChrome);
+        const chrome = baseChrome;
+        const commands=headerHeight?translateMenuCommands(presented,0,-headerHeight):presented;
         const tiled = !!window.autoTileRestoreFrame;
         const tileControls = tiled ? tileControlAvailability?.(window) || {} : {};
         const showTileControls = tiled && (tileControlAvailability ? Object.values(tileControls).some(Boolean) : true);
@@ -170,6 +181,9 @@ export function composeNativeWindowStack({
         return Object.freeze({
             ...snapshot,
             height: frame.contentHeight,
+            headerbarHeight:headerHeight,
+            headerbarCommands:Object.freeze(nativeHeaderbarCommands(presented,headerHeight,window.entrypoint==='rice-files')),
+            dialog:snapshot.dialog&&headerHeight?{...snapshot.dialog,rect:{...snapshot.dialog.rect,y:snapshot.dialog.rect.y-headerHeight}}:snapshot.dialog,
             popup,
             applicationMenu: applicationMenu ? {...applicationMenu, activeTarget:snapshot.popup ? window.applicationMenuAnchor?.target || null : null} : null,
             menuPresentationHeight: menuHeight,
@@ -208,6 +222,8 @@ export function composeNativeWindowStack({
             resizeHandles: window.resizable !== false && window.role !== "desktop" && !window.maximized && !window.fullscreen && nativeWindowResizeFrame(window, snapshot.dialog)
                 ? nativeResizeHandles(nativeWindowResizeFrame(window, snapshot.dialog)) : [],
             chrome: chrome ? {...chrome,windowDecorations:{...chrome.windowDecorations,tiled,showTileControls,tileControls,maximizable:window.maximizable!==false}} : null,
+            filesViewPopover:Boolean(filesView),
+            popupChrome:filesView?filesViewPopupChrome(chrome):null,
             tiled, titleControlTooltip,
             hoveredControl: hoveredTitleControl?.app === window.app &&
                     hoveredTitleControl.action
